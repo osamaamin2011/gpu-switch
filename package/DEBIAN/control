@@ -1,0 +1,16 @@
+Package: gpu-switch
+Version: 2.0.1
+Architecture: all
+Maintainer: Osama Amin <341642285+osamaamin2011@users.noreply.github.com>
+Section: admin
+Priority: optional
+Homepage: https://github.com/osamaamin2011/gpu-switch
+Depends: python3, python3-gi, python3-yaml, gir1.2-gtk-4.0, gir1.2-adw-1 (>= 1.5), pkexec, polkitd, libnotify-bin, librsvg2-common, grub2-common
+Recommends: pci.ids
+Suggests: docker-compose-v2
+Description: Switch the NVIDIA GPU between Linux and a Windows virtual machine
+ Hands a computer's NVIDIA GPU either to the Linux driver or to vfio-pci for a
+ Windows guest, such as WinBoat. The change applies at the next boot, is checked
+ before it is accepted, and is rolled back if any step fails.
+ .
+ Interface languages: English, Arabic, Simplified Chinese and Spanish.

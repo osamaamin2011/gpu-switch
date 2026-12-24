@@ -1,0 +1,9 @@
+[Unit]
+Description=Reserve the whole GPU for the virtual machine (GPU Switch, Windows mode)
+ConditionKernelCommandLine=vfio-pci.ids
+After=systemd-modules-load.service systemd-udev-settle.service
+Before=display-manager.service docker.service libvirtd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/gpu-switch/gpu-switch-helper boot

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <action id="io.github.osamaamin2011.GpuSwitch.apply">
+    <description>Switch the graphics card between Linux and Windows</description>
+    <message>Authentication is required to switch the graphics card</message>
+    <message xml:lang="ar">يلزم إدخال كلمة المرور لتبديل بطاقة الرسوميات</message>
+    <message xml:lang="zh_CN">切换显卡需要验证身份</message>
+    <message xml:lang="es">Se necesita autenticación para cambiar la GPU</message>
+    <icon_name>io.github.osamaamin2011.GpuSwitch</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/gpu-switch/gpu-switch-helper</annotate>
+  </action>
+</policyconfig>

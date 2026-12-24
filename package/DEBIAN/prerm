@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+# Removing the app puts the original boot files back first.
+if [ "$1" = remove ] && [ -f /var/lib/gpu-switch/original.json ]; then
+  /usr/lib/gpu-switch/gpu-switch-helper restore --from-dpkg || {
+    echo "gpu-switch: could not restore the original settings; package kept." >&2
+    exit 1
+  }
+fi

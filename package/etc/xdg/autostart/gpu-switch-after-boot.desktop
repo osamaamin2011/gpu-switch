@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=GPU Switch status after a switch
+Exec=gpu-switch --after-boot
+NoDisplay=true
+X-GNOME-Autostart-Delay=8

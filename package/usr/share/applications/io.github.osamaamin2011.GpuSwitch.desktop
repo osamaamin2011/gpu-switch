@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=GPU Switch
+Name[ar]=مبدّل بطاقة الرسوميات
+Name[zh_CN]=显卡切换
+Name[es]=Cambio de GPU
+Comment=Give the NVIDIA GPU to Linux or to a Windows virtual machine
+Comment[ar]=تخصيص بطاقة إنفيديا لنظام لينكس أو ويندوز
+Comment[zh_CN]=将 NVIDIA 显卡分配给 Linux 或 Windows 虚拟机
+Comment[es]=Asigna la GPU NVIDIA a Linux o a una máquina virtual con Windows
+Exec=gpu-switch
+Icon=io.github.osamaamin2011.GpuSwitch
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=nvidia;vfio;winboat;gpu;passthrough;graphics;
+Keywords[ar]=بطاقة;رسوميات;شاشة;كارت;إنفيديا;
+Keywords[zh_CN]=显卡;直通;虚拟机;
+Keywords[es]=gráfica;tarjeta;vídeo;máquina virtual;
+StartupNotify=true

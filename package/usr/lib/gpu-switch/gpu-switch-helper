@@ -1,0 +1,482 @@
+#!/usr/bin/python3 -I
+"""Privileged half of GPU Switch.
+
+  gpu-switch-helper switch windows|linux
+  gpu-switch-helper restore
+  gpu-switch-helper boot      (from gpu-switch-boot.service, Windows mode only)
+
+Started through pkexec. Emits one JSON object per line. A switch is a
+transaction: every file is snapshotted first and put back if any step fails.
+Nothing here touches the running GPU; a new mode starts at the next boot.
+"""
+import fcntl
+import glob
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, "/usr/lib/gpu-switch")
+import gs_core as core  # noqa: E402
+from gs_core import LINUX, WINDOWS, run  # noqa: E402
+
+BLACKLISTS = ["/etc/modprobe.d/blacklist-nvidia.conf", "/usr/lib/modprobe.d/blacklist-nvidia.conf"]
+PRIME = "/etc/prime-discrete"
+KMS = "/usr/lib/modprobe.d/nvidia-kms.conf"
+SEAT_RULE = "/etc/udev/rules.d/61-hide-nvidia.rules"
+ORIGINAL = core.STATE_DIR + "/original"
+MANIFEST = core.STATE_DIR + "/original.json"
+MODULES_LOAD = "/etc/modules-load.d/gpu-switch.conf"
+SOFTDEP = "/etc/modprobe.d/gpu-switch.conf"
+CLEAN = core.STATE_DIR + "/clean-images.json"
+META = core.STATE_DIR + "/meta.json"
+IDS = re.compile(r"^([ \t]*(?:options[ \t]+)?vfio[-_]pci\b.*?)[ \t]+ids=\S+", re.M)
+
+DROPIN_TEXT = """\
+# mode: {mode}
+# Written by GPU Switch. Do not edit: use the app, or remove this file and run update-grub.
+_gs_filter() {{
+  set -f
+  _gs_out=""
+  for _gs_t in $1; do
+    case "$_gs_t" in
+      vfio-pci.ids=*|vfio_pci.ids=*|intel_iommu=*|iommu=*) ;;
+      modprobe.blacklist=*|module_blacklist=*)
+        _gs_keep=""
+        for _gs_b in $(printf '%s' "${{_gs_t#*=}}" | tr ',' ' '); do
+          case "$_gs_b" in
+            nvidia|nvidia_*|nvidia-*|nouveau|nova_core|nova_drm) ;;
+            *) _gs_keep="${{_gs_keep:+$_gs_keep,}}$_gs_b" ;;
+          esac
+        done
+        [ -z "$_gs_keep" ] || _gs_out="$_gs_out ${{_gs_t%%=*}}=$_gs_keep" ;;
+      *) _gs_out="$_gs_out $_gs_t" ;;
+    esac
+  done
+  set +f
+  _gs_out="${{_gs_out# }}"
+}}
+_gs_filter "$GRUB_CMDLINE_LINUX"
+GRUB_CMDLINE_LINUX="$_gs_out"
+_gs_filter "$GRUB_CMDLINE_LINUX_DEFAULT"
+GRUB_CMDLINE_LINUX_DEFAULT="${{_gs_out:+$_gs_out }}{params}"
+unset _gs_out _gs_t _gs_b _gs_keep
+"""
+
+
+class Fail(Exception):
+    def __init__(self, code, detail=""):
+        super().__init__(code)
+        self.code, self.detail = code, detail
+
+
+def log(text):
+    try:
+        with open(core.LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%F %T ") + text.rstrip() + "\n")
+    except OSError:
+        pass
+
+
+def emit(**msg):
+    log(json.dumps(msg, ensure_ascii=False))
+    try:
+        print(json.dumps(msg), flush=True)
+    except (BrokenPipeError, ValueError):
+        # The window went away. Finish the job; never stop half way.
+        sys.stdout = open(os.devnull, "w")
+
+
+def atomic_write(path, data, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".gpu-switch-")
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+        os.fchmod(f.fileno(), mode)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    d = os.open(os.path.dirname(path), os.O_RDONLY)
+    os.fsync(d)
+    os.close(d)
+
+
+def snapshot(paths):
+    out = {}
+    for p in paths:
+        try:
+            with open(p, "rb") as f:
+                out[p] = (f.read(), os.stat(p).st_mode & 0o777)
+        except FileNotFoundError:
+            out[p] = None
+    return out
+
+
+def put_back(snap):
+    for p, saved in snap.items():
+        if saved is None:
+            if os.path.exists(p):
+                os.unlink(p)
+        elif snapshot([p])[p] != saved:
+            atomic_write(p, *saved)
+
+
+def vfio_confs():
+    """Files that pin device IDs to vfio-pci (they also end up in the initramfs)."""
+    found = glob.glob("/etc/modprobe.d/*.conf") + glob.glob("/usr/lib/modprobe.d/*.conf") + \
+        glob.glob("/etc/modules-load.d/*.conf") + ["/etc/modules", "/etc/initramfs-tools/modules"]
+    return [p for p in sorted(found) if not os.path.islink(p) and IDS.search(core.read(p))]
+
+
+def managed():
+    return sorted(set(BLACKLISTS + [PRIME, KMS, SEAT_RULE, MODULES_LOAD, SOFTDEP, "/etc/modprobe.d/vfio.conf"]
+                      + vfio_confs()))
+
+
+def save_original(gpu):
+    """Keep a copy of every file this tool may touch, as it was before the first switch."""
+    os.makedirs(ORIGINAL, exist_ok=True)
+    first = not os.path.exists(MANIFEST)
+    listing = json.loads(core.read(MANIFEST) or "{}")
+    for p, saved in snapshot([p for p in managed() if p not in listing]).items():
+        # Files 1.x never tracked are added on upgrade; our own two files have no original.
+        listing[p] = saved is not None and p not in (MODULES_LOAD, SOFTDEP)
+        if listing[p]:
+            atomic_write(ORIGINAL + p, *saved)
+    atomic_write(MANIFEST, json.dumps(listing, indent=1).encode())
+    if first:
+        atomic_write(META, json.dumps({"nouveau": gpu["driver"] == "nouveau"}).encode())
+
+
+def started_on_linux():
+    """The machine already gave the GPU to Linux before this tool was used."""
+    prime = original(PRIME)
+    return not any(original(p) for p in BLACKLISTS) and not (prime and prime[0].strip() in (b"off", b"intel"))
+
+
+def uses_nouveau(gpu):
+    return gpu["driver"] == "nouveau" or json.loads(core.read(META) or "{}").get("nouveau", False)
+
+
+def original(path):
+    listing = json.loads(core.read(MANIFEST) or "{}")
+    return snapshot([ORIGINAL + path])[ORIGINAL + path] if listing.get(path) else None
+
+
+def kernels():
+    return sorted(p[len("/boot/initrd.img-"):] for p in glob.glob("/boot/initrd.img-*")
+                  if os.path.isdir("/lib/modules/" + p[len("/boot/initrd.img-"):]))
+
+
+def initrd_pins_gpu(version):
+    """True when the initramfs would hand the GPU to vfio-pci whatever GRUB says."""
+    image = "/boot/initrd.img-" + version
+    if shutil.which("lsinitrd"):
+        for path in ["/etc/modprobe.d/vfio.conf"] + known_vfio():
+            r = run(["lsinitrd", "-f", path.lstrip("/"), image], 120)
+            if r.returncode or IDS.search(r.stdout):
+                return True
+        return False
+    # initramfs-tools: images can only hold IDs if some file on disk ever did.
+    if not any(IDS.search((original(p) or (b"", 0))[0].decode(errors="replace"))
+               for p in json.loads(core.read(MANIFEST) or "{}")):
+        return False
+    done = json.loads(core.read(CLEAN) or "{}")
+    return done.get(version) != os.stat(image).st_mtime_ns
+
+
+def known_vfio():
+    return [p for p in json.loads(core.read(MANIFEST) or "{}")
+            if "vfio" in p and p != "/etc/modprobe.d/vfio.conf"]
+
+
+def rebuild_initramfs(versions):
+    biggest = max(os.path.getsize("/boot/initrd.img-" + v) for v in versions)
+    if shutil.disk_usage("/boot").free < biggest * 2 + 64 * 2 ** 20:
+        raise Fail("boot_space")
+    for v in versions:
+        image = "/boot/initrd.img-" + v
+        before = os.stat(image).st_mtime_ns
+        # dracut and mkinitramfs build a temporary image and swap it in only on success.
+        r = run(["update-initramfs", "-u", "-k", v], 900)
+        log(r.stdout[-3000:])
+        if r.returncode or os.stat(image).st_mtime_ns == before or os.path.getsize(image) < 5 * 2 ** 20:
+            raise Fail("initramfs", r.stdout[-500:])
+    done = json.loads(core.read(CLEAN) or "{}")
+    done.update({v: os.stat("/boot/initrd.img-" + v).st_mtime_ns for v in versions})
+    atomic_write(CLEAN, json.dumps(done).encode())
+
+
+def update_grub():
+    r = run(["update-grub"], 300)
+    log(r.stdout[-3000:])
+    if r.returncode:
+        raise Fail("grub", r.stdout[-500:])
+
+
+def verify_grub(mode, ids):
+    lines = core.boot_lines()
+    if not lines:
+        raise Fail("grub_verify")
+    for line in lines:
+        has_ids = "vfio-pci.ids=" + ids in line.split()
+        blocked = any(n.startswith("nvidia") for t in line.split()
+                      if re.match(r"mod(probe\.|ule_)blacklist=", t) for n in t.split("=", 1)[1].split(","))
+        good = has_ids and blocked if mode == WINDOWS else core.cmdline_mode(line) == LINUX and not blocked
+        if not good:
+            raise Fail("grub_verify", line)
+
+
+class User:
+    """Runs the WinBoat steps with the desktop user's own identity."""
+
+    def __init__(self, uid):
+        self.pw = pwd.getpwuid(uid)
+
+    def winboat(self, *args, stdin=None):
+        env = {"HOME": self.pw.pw_dir, "USER": self.pw.pw_name, "LOGNAME": self.pw.pw_name,
+               "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
+        r = subprocess.run(["/usr/bin/python3", "-I", "/usr/lib/gpu-switch/gs_winboat.py", *args],
+                           user=self.pw.pw_uid, group=self.pw.pw_gid,
+                           extra_groups=os.getgrouplist(self.pw.pw_name, self.pw.pw_gid),
+                           input=stdin or "", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, env=env, cwd="/", timeout=600)
+        try:
+            out = json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise Fail("winboat", r.stderr[-500:])
+        if "failed" in out:
+            raise Fail("winboat", out["failed"])
+        return out
+
+
+def check(mode, gpu):
+    code, detail = core.preflight(mode, gpu)
+    if code:
+        raise Fail(code, detail)
+    m = re.search(r"vmlinuz-(\S+)", core.default_boot_line())
+    if not m or not os.path.isdir("/lib/modules/" + m.group(1)):
+        raise Fail("grub_verify", core.default_boot_line())
+    if mode == LINUX and not core.nvidia_module_for(m.group(1)) and not uses_nouveau(gpu):
+        raise Fail("no_driver", m.group(1))
+    return bool(core.nvidia_module_for(m.group(1)))
+
+
+def write_mode_files(mode):
+    for p in vfio_confs():
+        text = IDS.sub(r"\1", core.read(p))
+        # Drop an 'options vfio-pci' line that has nothing left to say.
+        text = re.sub(r"^[ \t]*options[ \t]+vfio[-_]pci[ \t]*\n", "", text, flags=re.M)
+        atomic_write(p, text.encode(), os.stat(p).st_mode & 0o777)
+    has_prime = os.path.isdir("/usr/share/nvidia-prime")
+    if mode == WINDOWS:
+        # Load vfio-pci early, and before the sound and USB drivers can take the GPU's other functions.
+        atomic_write(MODULES_LOAD, b"# Written by GPU Switch\nvfio-pci\n")
+        atomic_write(SOFTDEP, b"# Written by GPU Switch\n" + b"".join(
+            b"softdep %s pre: vfio-pci\n" % d for d in (b"snd_hda_intel", b"xhci_pci", b"i2c_nvidia_gpu")))
+        for p in BLACKLISTS + [SEAT_RULE]:
+            saved = original(p)
+            if saved:
+                atomic_write(p, *saved)
+        if has_prime:
+            atomic_write(PRIME, b"off\n")
+        return
+    for p in (MODULES_LOAD, SOFTDEP):
+        if os.path.exists(p):
+            os.unlink(p)
+    if started_on_linux():
+        put_back({p: original(p) for p in BLACKLISTS + [PRIME, KMS, SEAT_RULE]})
+        return
+    # The machine came with the GPU already hidden: same end state as 'prime-select on-demand'.
+    for p in BLACKLISTS + [SEAT_RULE]:
+        if os.path.exists(p):
+            os.unlink(p)
+    if has_prime:
+        atomic_write(PRIME, b"on-demand\n")
+        atomic_write(KMS, b"# This file was generated by nvidia-prime\n"
+                          b"# Set value to 1 to enable modesetting\n"
+                          b"options nvidia-drm modeset=1\n")
+
+
+def switch(mode, user):
+    gpu = core.find_gpu()
+    emit(step="check")
+    has_driver = check(mode, gpu)
+    ids = ",".join(f["id"] for f in gpu["funcs"])
+    wb = user.winboat("info")
+    if wb["error"] == "docker" or wb["error"].startswith("compose"):
+        raise Fail("winboat", wb["error"])
+    use_winboat = wb["installed"] and not wb["error"]
+
+    if wb["installed"] and wb["error"]:
+        log("WinBoat left alone: " + wb["error"])
+    if use_winboat and wb["running"]:
+        emit(step="stop")
+        user.winboat("stop")
+
+    emit(step="backup")
+    save_original(gpu)
+    snap = snapshot(managed() + [core.DROPIN, core.GRUB_CFG, core.STATE_FILE])
+    compose_before = None
+    try:
+        emit(step="config")
+        write_mode_files(mode)
+        os.makedirs(os.path.dirname(core.DROPIN), exist_ok=True)
+        params = core.iommu_param()
+        if mode == WINDOWS:
+            params += ["vfio-pci.ids=" + ids,
+                       "modprobe.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm,nouveau,nova_core,nova_drm"]
+        elif has_driver:
+            params += ["modprobe.blacklist=nouveau"]
+        atomic_write(core.DROPIN, DROPIN_TEXT.format(mode=mode, params=" ".join(params)).encode())
+
+        pinned = [v for v in kernels() if initrd_pins_gpu(v)]
+        if pinned:
+            emit(step="initramfs")
+            rebuild_initramfs(pinned)
+        if use_winboat:
+            emit(step="winboat")
+            compose_before = user.winboat("apply", mode, json.dumps(gpu))["before"]
+        emit(step="grub")
+        update_grub()
+        verify_grub(mode, ids)
+        atomic_write(core.STATE_FILE, json.dumps(
+            {"mode": mode, "uid": user.pw.pw_uid, "boot_id": core.boot_id(),
+             "time": int(time.time())}).encode())
+        os.sync()
+    except BaseException as e:
+        emit(step="rollback")
+        problems = []
+        try:
+            put_back(snap)
+        except Exception as x:
+            problems.append(str(x))
+        if compose_before is not None:
+            try:
+                user.winboat("undo", stdin=compose_before)
+            except Exception as x:
+                problems.append(getattr(x, "detail", "") or str(x))
+        os.sync()
+        if problems:
+            raise Fail("rollback_failed", "%s | %s" % (getattr(e, "code", e), "; ".join(problems)))
+        raise
+    emit(done=True)
+
+
+def restore(user):
+    """Everything back to how it was before the first switch."""
+    listing = json.loads(core.read(MANIFEST) or "{}")
+    if not listing:
+        emit(done=True)
+        return
+    gpu = core.find_gpu()
+    if user and gpu:
+        emit(step="winboat")
+        try:
+            wb = user.winboat("info")
+            text = core.read(user.pw.pw_dir + "/.winboat/docker-compose.gpu-switch-original.yml")
+            if wb["installed"] and not wb["error"] and text:
+                if wb["running"]:
+                    user.winboat("stop")
+                user.winboat("apply", WINDOWS if "/dev/vfio/" in text else LINUX, json.dumps(gpu))
+        except Fail as e:
+            log("restore, WinBoat skipped: " + e.detail)
+    snap = snapshot(list(listing) + [core.DROPIN, core.GRUB_CFG])
+    try:
+        emit(step="config")
+        put_back({p: original(p) for p in listing})
+        if os.path.exists(core.DROPIN):
+            os.unlink(core.DROPIN)
+        emit(step="initramfs")
+        rebuild_initramfs(kernels())
+        emit(step="grub")
+        update_grub()
+        if not core.default_boot_line():
+            raise Fail("grub_verify")
+    except BaseException:
+        emit(step="rollback")
+        put_back(snap)
+        raise
+    shutil.rmtree(core.STATE_DIR)
+    os.sync()
+    emit(done=True)
+
+
+def boot():
+    """Windows mode: hand over any GPU function another driver reached first (sound, USB-C)."""
+    gpu = core.find_gpu()
+    if not gpu or core.cmdline_mode(core.read("/proc/cmdline")) != WINDOWS or core.configured_mode() != WINDOWS:
+        return
+    run(["modprobe", "vfio-pci"], 30)
+    for f in gpu["funcs"]:
+        dev = "/sys/bus/pci/devices/" + f["addr"]
+        # Never pull the display function out from under a running graphics driver.
+        if f["driver"] == "vfio-pci" or (f["addr"] == gpu["addr"] and f["driver"]):
+            continue
+        try:
+            for path, text in ((dev + "/driver_override", "vfio-pci"),
+                               (dev + "/driver/unbind", f["addr"] if f["driver"] else ""),
+                               ("/sys/bus/pci/drivers_probe", f["addr"])):
+                if text:
+                    with open(path, "w") as w:
+                        w.write(text)
+        except OSError as e:
+            log("boot: %s: %s" % (f["addr"], e))
+
+
+def main():
+    if os.geteuid() != 0:
+        sys.exit("root only")
+    os.umask(0o022)
+    os.environ["PATH"] = "/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+    os.environ["LC_ALL"] = "C.UTF-8"
+    args = sys.argv[1:]
+    from_dpkg = "--from-dpkg" in args
+    inhibited = "--inhibited" in args
+    words = [a for a in args if not a.startswith("--")]
+    if words == ["boot"]:
+        return boot()
+    if words not in (["switch", WINDOWS], ["switch", LINUX], ["restore"]):
+        sys.exit("usage: gpu-switch-helper switch windows|linux | restore")
+    # Hold off shutdown, sleep and the lid while boot files are being written.
+    if not inhibited and os.path.isdir("/run/systemd/system") and shutil.which("systemd-inhibit"):
+        os.execvp("systemd-inhibit", [
+            "systemd-inhibit", "--what=shutdown:sleep:handle-lid-switch", "--who=GPU Switch",
+            "--why=Writing boot configuration", "--mode=block",
+            "/usr/bin/python3", "-I", os.path.abspath(__file__), *args, "--inhibited"])
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, signal.SIG_IGN)
+    try:
+        lock = open("/run/gpu-switch.lock", "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not from_dpkg and os.path.exists("/var/lib/dpkg/lock-frontend"):
+                # Same lock apt takes, so no kernel update can run alongside.
+                apt = open("/var/lib/dpkg/lock-frontend", "r+")
+                fcntl.lockf(apt, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Fail("busy")
+        uid = int(os.environ.get("PKEXEC_UID") or core.load_state().get("uid") or 0)
+        user = User(uid) if uid else None
+        if words[0] == "restore":
+            restore(user)
+        elif not user:
+            raise Fail("no_user")
+        else:
+            switch(words[1], user)
+    except Fail as e:
+        emit(error=e.code, detail=e.detail)
+        sys.exit(1)
+    except Exception as e:
+        emit(error="unexpected", detail="%s: %s" % (type(e).__name__, e))
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
