@@ -35,7 +35,7 @@
 如果双击无效，请在文件所在文件夹中运行：
 
 ```sh
-sudo apt install ./gpu-switch_2.0.1_all.deb
+sudo apt install ./gpu-switch_2.1.0_all.deb
 ```
 
 ## 使用
@@ -47,6 +47,8 @@ sudo apt install ./gpu-switch_2.0.1_all.deb
 首次切换到 Windows 时，可能需要一次性设置和额外的一次重启；首次切换也可能需要几分钟来准备启动文件。
 
 在 Docker 上运行的 **WinBoat** 会自动配置：Windows 模式下添加显卡，Linux 模式下移除。如果 Windows 正在运行，会先将其关闭，其磁盘不受影响。
+
+**开机时启动 Windows** 用于开启或关闭自动启动。它与 WinBoat 中的 “Auto Start Container” 是同一设置，切换显卡后保持不变。开启时，如果 Windows 在关机前已正常关闭，Docker 不会自动启动它。
 
 **其他虚拟机：** 切换到 Windows 模式并重启后，请自行将显卡及其音频设备作为 PCI 设备添加到虚拟机。
 

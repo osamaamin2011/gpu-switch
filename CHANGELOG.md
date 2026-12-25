@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.0 (2026-12-25)
+- New: choose whether Windows in WinBoat starts with the computer.
+- Fixed: a switch could bring automatic start back after it had been turned off on the container.
+
 ## 2.0.1 (2026-12-24)
 - Project page and issue link in the About window, and the full MIT license text.
 

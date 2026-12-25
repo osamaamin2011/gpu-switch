@@ -76,6 +76,16 @@ T = {
     "disp_on": ("Connected", "موصولة", "已连接", "Conectada"),
     "disp_free": ("Available, none connected", "متاحة، ولا توجد شاشة موصولة", "可用，未连接", "Disponible, ninguna conectada"),
     "disp_off": ("Not available to Linux in this mode", "غير متاحة لنظام لينكس في هذا الوضع", "此模式下 Linux 无法使用", "No disponible para Linux en este modo"),
+    # start with the computer
+    "auto": ("Start Windows with the computer", "تشغيل ويندوز مع بدء تشغيل الجهاز", "开机时启动 Windows", "Iniciar Windows con el equipo"),
+    "auto_sub": ("When off, Windows starts only when you open it. Switching the GPU does not change this.",
+                 "عند إيقافه، لا يبدأ ويندوز إلا عندما تفتحه بنفسك. ولا يتغيّر هذا الاختيار عند تبديل البطاقة.",
+                 "关闭后，仅在您打开时才启动 Windows。切换显卡不会更改此选项。",
+                 "Si está desactivado, Windows solo se inicia cuando lo abres. Cambiar la GPU no altera esta opción."),
+    "auto_on": ("Windows will start with the computer", "سيبدأ ويندوز مع تشغيل الجهاز", "Windows 将随电脑启动", "Windows se iniciará con el equipo"),
+    "auto_off": ("Windows will start only when you open it", "لن يبدأ ويندوز إلا عندما تفتحه بنفسك", "仅在您打开时启动 Windows", "Windows solo se iniciará cuando lo abras"),
+    "auto_failed": ("The setting could not be saved. Check that Docker is running.", "تعذّر حفظ الإعداد. تأكّد من أن خدمة دوكر تعمل.",
+                    "无法保存设置。请确认 Docker 正在运行。", "No se pudo guardar el ajuste. Comprueba que Docker esté en marcha."),
     # confirm
     "ask": ("Switch the GPU to {mode}?", "هل تريد تبديل البطاقة إلى {mode}؟", "将显卡切换到 {mode}？", "¿Cambiar la GPU a {mode}?"),
     "ask_body": ("You will be asked for your password once. The switch finishes after a restart.",

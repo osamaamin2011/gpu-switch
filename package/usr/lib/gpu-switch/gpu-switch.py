@@ -38,12 +38,16 @@ CSS = """
 """
 
 
+def winboat(*args):
+    r = core.run(["/usr/bin/python3", "-I", "/usr/lib/gpu-switch/gs_winboat.py", *args], 90)
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
 def winboat_info():
     try:
-        r = core.run(["/usr/bin/python3", "-I", "/usr/lib/gpu-switch/gs_winboat.py", "info"], 60)
-        return json.loads(r.stdout.strip().splitlines()[-1])
+        return winboat("info")
     except Exception:
-        return {"installed": False, "running": False, "gpu": False, "error": "unknown"}
+        return {"installed": False, "running": False, "gpu": False, "autostart": False, "error": "unknown"}
 
 
 def label(text, *classes, **kw):
@@ -173,7 +177,7 @@ class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title=t("app"), default_width=620, default_height=810)
         self.set_size_request(360, 480)
-        self.status, self.winboat, self.refreshing = None, None, False
+        self.status, self.winboat, self.refreshing, self.saving = None, None, False, False
 
         menu, tail, langs = Gio.Menu(), Gio.Menu(), Gio.Menu()
         for key in ("refresh", "log", "report", "restore"):
@@ -231,9 +235,14 @@ class Window(Adw.ApplicationWindow):
             group.add(row)
             self.rows[key] = row
 
+        self.auto = Adw.SwitchRow(title=t("auto"), subtitle=t("auto_sub"))
+        self.auto_id = self.auto.connect("notify::active", lambda *_: self.set_autostart())
+        self.auto_group = Adw.PreferencesGroup(title="WinBoat", visible=False)
+        self.auto_group.add(self.auto)
+
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22,
                       margin_top=18, margin_bottom=28, margin_start=18, margin_end=18)
-        for w in (hero, modes, self.button, group):
+        for w in (hero, modes, self.button, self.auto_group, group):
             box.append(w)
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True,
                                     child=Adw.Clamp(child=box, maximum_size=600))
@@ -302,6 +311,9 @@ class Window(Adw.ApplicationWindow):
         else:
             text = t("wb_running" if wb["running"] else "wb_stopped") + t("sep") + t("wb_gpu" if wb["gpu"] else "wb_nogpu")
         self.rows["winboat"].set_subtitle(text)
+        self.auto_group.set_visible(wb["installed"] and not wb["error"])
+        if not self.saving:
+            self.show_autostart(wb["autostart"])
         if s["nvidia_displays"]:
             text = t("disp_on") + " " + t.latin("(" + ", ".join(s["nvidia_displays"]) + ")")
         else:
@@ -329,6 +341,31 @@ class Window(Adw.ApplicationWindow):
         self.button.set_sensitive(bool(s["gpu"]) and (not same or broken))
 
     # -- actions --------------------------------------------------------------
+    def show_autostart(self, on):
+        self.auto.handler_block(self.auto_id)
+        self.auto.set_active(on)
+        self.auto.handler_unblock(self.auto_id)
+        self.auto.set_sensitive(True)
+
+    def set_autostart(self):
+        on = self.auto.get_active()
+        self.saving = True
+        self.auto.set_sensitive(False)
+
+        def work():
+            try:
+                error = winboat("autostart", "on" if on else "off").get("failed", "")
+            except Exception as e:
+                error = str(e) or "unknown"
+            GLib.idle_add(done, error)
+
+        def done(error):
+            self.saving = False
+            self.show_autostart(on if not error else not on)
+            self.toast(t("auto_failed") if error else t("auto_on" if on else "auto_off"))
+            return False
+        threading.Thread(target=work, daemon=True).start()
+
     def show_error(self, code, detail):
         body = t("e_" + code)
         if code != "rollback_failed":

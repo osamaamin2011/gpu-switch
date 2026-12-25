@@ -13,7 +13,7 @@ GRUB_CFG = "/boot/grub/grub.cfg"
 WINDOWS, LINUX = "windows", "linux"
 NVIDIA_NAME = re.compile(r"^(nvidia([_-].*)?|nouveau|nova[_-](core|drm))$")
 NVIDIA_KO = re.compile(r"^nvidia(-current)?\.ko(\.\w+)?$")
-VERSION = "2.0.1"
+VERSION = "2.1.0"
 
 
 def read(path, default=""):

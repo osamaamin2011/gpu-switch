@@ -37,7 +37,7 @@ Not supported: AMD or Intel graphics cards as the switched GPU, two NVIDIA GPUs,
 If double-clicking does nothing, run this in the folder with the file:
 
 ```sh
-sudo apt install ./gpu-switch_2.0.1_all.deb
+sudo apt install ./gpu-switch_2.1.0_all.deb
 ```
 
 ## Use
@@ -49,6 +49,8 @@ sudo apt install ./gpu-switch_2.0.1_all.deb
 The first switch to Windows may ask for a one-time setup and an extra restart. The first switch can also take a few minutes while boot files are prepared.
 
 **WinBoat** on Docker is set up for you: the GPU is added in Windows mode and removed in Linux mode, so Windows still opens without it. If Windows is running, it is shut down first. Its disk is never touched.
+
+**Start Windows with the computer** turns automatic start on or off. It is the same setting as "Auto Start Container" in WinBoat, and it is kept when you switch the GPU. When on, Docker does not start Windows if it was shut down normally before the computer was turned off.
 
 **Other virtual machines** (virt-manager, QEMU): switch to Windows mode, restart, then add the GPU and its audio device to the machine as PCI devices.
 

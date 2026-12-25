@@ -35,7 +35,7 @@ No es compatible con: GPU dedicadas AMD o Intel, dos GPU NVIDIA, Fedora, Arch, n
 Si el doble clic no funciona, ejecuta esto en la carpeta del archivo:
 
 ```sh
-sudo apt install ./gpu-switch_2.0.1_all.deb
+sudo apt install ./gpu-switch_2.1.0_all.deb
 ```
 
 ## Usar
@@ -47,6 +47,8 @@ sudo apt install ./gpu-switch_2.0.1_all.deb
 El primer cambio a Windows puede necesitar una preparación única y un reinicio adicional. El primer cambio también puede tardar unos minutos.
 
 **WinBoat** en Docker se configura solo: la GPU se añade en el modo Windows y se quita en el modo Linux. Si Windows está en marcha, primero se apaga. Su disco no se toca.
+
+**Iniciar Windows con el equipo** activa o desactiva el inicio automático. Es el mismo ajuste que "Auto Start Container" en WinBoat y se conserva al cambiar la GPU. Si está activado, Docker no inicia Windows cuando este se apagó con normalidad antes de apagar el equipo.
 
 **Otras máquinas virtuales:** cambia al modo Windows, reinicia y añade tú la GPU y su dispositivo de audio como dispositivos PCI.
 

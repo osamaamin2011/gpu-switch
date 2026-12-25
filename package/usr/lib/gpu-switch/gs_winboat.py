@@ -20,6 +20,7 @@ COMPOSE = DIR + "/docker-compose.yml"
 CONFIG = DIR + "/winboat.config.json"
 SAVED = DIR + "/gpu-switch-saved.json"
 ORIGINAL = DIR + "/docker-compose.gpu-switch-original.yml"
+AUTOSTART = "on-failure"  # what WinBoat itself writes for "Auto Start Container"
 
 
 class Loader(yaml.SafeLoader):
@@ -144,6 +145,34 @@ def container_matches(info, doc):
     return want.split() == have.split() and want_dev == have_dev
 
 
+def policy(c):
+    return (c["HostConfig"].get("RestartPolicy") or {}).get("Name") or "no"
+
+
+def keep_policy(c, doc):
+    """A container told not to start with the computer stays that way when it is recreated."""
+    if c is not None and policy(c) == "no" and service(doc).get("restart", "no") != "no":
+        service(doc)["restart"] = "no"
+
+
+def autostart(on):
+    """The same setting as WinBoat's own "Auto Start Container". Windows is not stopped or restarted."""
+    before = open(COMPOSE, encoding="utf-8").read()
+    doc = load()
+    name, value = container_name(doc), AUTOSTART if on else "no"
+    c = container(name)
+    if c is None and docker_ready().returncode:
+        raise RuntimeError("Docker is not running")
+    if service(doc).get("restart", "no") != value:
+        service(doc)["restart"] = value
+        write_private(COMPOSE, dump(doc))
+    if c is not None and policy(c) != value:
+        r = run(["docker", "update", "--restart", value, name], 30)
+        if r.returncode:
+            write_private(COMPOSE, before)
+            raise RuntimeError(r.stdout.strip()[-300:])
+
+
 def _unquoted_number(text):
     return bool(re.search(r"^\s*(PASSWORD|USERNAME):\s*0\d+\s*$", text, re.M))
 
@@ -168,7 +197,7 @@ def recreate():
 
 def info():
     """What the window and the helper need to know, without changing anything."""
-    out = {"installed": os.path.isfile(COMPOSE), "running": False, "gpu": False, "error": ""}
+    out = {"installed": os.path.isfile(COMPOSE), "running": False, "gpu": False, "autostart": False, "error": ""}
     if not out["installed"]:
         return out
     try:
@@ -183,6 +212,7 @@ def info():
         out["gpu"] = any(str(d).startswith("/dev/vfio/") for d in svc.get("devices") or [])
         c = container(container_name(doc))
         out["running"] = bool(c and c["State"]["Running"])
+        out["autostart"] = (policy(c) if c else svc.get("restart", "no")) != "no"
         if c is None and docker_ready().returncode:
             out["error"] = "docker"
     except Exception as e:  # malformed file: report it, change nothing
@@ -215,11 +245,12 @@ def apply(mode, gpu):
     removed = edit(doc, mode, gpu, saved)
     if mode == LINUX and removed:
         write_private(SAVED, json.dumps({"args": removed}))
+    c = container(container_name(doc))
+    keep_policy(c, doc)
     # Also rewrite a file saved by 1.0.0, which could lose the quotes around a password.
     if doc != plain or _unquoted_number(before):
         write_private(COMPOSE, dump(doc))
     try:
-        c = container(container_name(doc))
         if c is not None and not container_matches(c, doc):
             recreate()
     except Exception:
@@ -233,6 +264,10 @@ def undo(before):
     doc = load()
     c = container(container_name(doc))
     if c is None or not container_matches(c, doc):
+        plain = service(doc).get("restart")
+        keep_policy(c, doc)
+        if service(doc).get("restart") != plain:
+            write_private(COMPOSE, dump(doc))
         recreate()
 
 
@@ -243,6 +278,9 @@ def main():
             out = info()
         elif action == "stop":
             stop()
+            out = {}
+        elif action == "autostart":
+            autostart(sys.argv[2] == "on")
             out = {}
         elif action == "apply":
             out = {"before": apply(sys.argv[2], json.loads(sys.argv[3]))}
